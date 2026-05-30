@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>LOVE</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background: #0a0a0f;
+            display: flex; justify-content: center; align-items: center;
+            height: 100vh; overflow: hidden;
+            font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+            -webkit-tap-highlight-color: transparent;
+            -webkit-user-select: none; user-select: none;
+        }
+        canvas { display: block; touch-action: none; }
+        .hint {
+            position: fixed; bottom: 40px;
+            color: rgba(255,255,255,0.5); font-size: 13px; letter-spacing: 2px;
+            text-align: center; pointer-events: none;
+            animation: fadeHint 2.5s ease-in-out infinite;
+        }
+        @keyframes fadeHint { 0%,100% {opacity:0.3;} 50% {opacity:0.8;} }
+    </style>
+</head>
+<body>
+    <canvas id="cv"></canvas>
+    <div class="hint" id="hint">💛 点击屏幕 撒下心动粒子</div>
+
+    <script>
+    (function() {
+        var canvas = document.getElementById('cv');
+        var ctx = canvas.getContext('2d');
+        var hint = document.getElementById('hint');
+
+        var W, H, centerX, centerY, baseScale;
+        var time = 0;
+        var particles = [];
+        var heartPoints = [];
+        var beatPhase = 0;
+        var autoBeat = true;
+        var _beatTimeout = null;
+
+        // ---------- 响应式尺寸 ----------
+        function resize() {
+            var dpr = Math.min(window.devicePixelRatio || 1, 2);
+            W = window.innerWidth;
+            H = window.innerHeight;
+            canvas.width = W * dpr;
+            canvas.height = H * dpr;
+            canvas.style.width = W + 'px';
+            canvas.style.height = H + 'px';
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.scale(dpr, dpr);
+            centerX = W / 2;
+            centerY = H / 2;
+            baseScale = Math.min(W, H) * 0.19;
+        }
+
+        // ---------- 心形参数方程 ----------
+        function heartX(t) {
+            return 16 * Math.pow(Math.sin(t), 3);
+        }
+        function heartY(t) {
+            return 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+        }
+
+        // ---------- 采样心形曲线点 ----------
+        function sampleHeartPoints(count) {
+            heartPoints = [];
+            for (var i = 0; i < count; i++) {
+                var t = (i / count) * Math.PI * 2;
+                heartPoints.push({
+                    x: heartX(t),
+                    y: -heartY(t)
+                });
+            }
+        }
+
+        // ---------- 粒子类（构造函数） ----------
+        function Particle(x, y, type) {
+            this.reset(x, y, type);
+        }
+        Particle.prototype.reset = function(x, y, type) {
+            this.x = x;
+            this.y = y;
+            this.type = type || 'float';
+
+            var angle = Math.random() * Math.PI * 2;
+            var speed = 1.5 + Math.random() * 3;
+            this.vx = Math.cos(angle) * speed;
+            this.vy = Math.sin(angle) * speed - 1.5;
+            this.life = 1;
+            this.decay = 0.006 + Math.random() * 0.014;
+            this.size = 1.8 + Math.random() * 4;
+            this.rotation = Math.random() * Math.PI * 2;
+            this.rotSpeed = (Math.random() - 0.5) * 0.06;
+
+            // 颜色字符串预存（不用模板字符串）
+            var hue = 345 + Math.random() * 25;
+            var sat = 70 + Math.random() * 30;
+            var light = 50 + Math.random() * 30;
+            this.colorPrefix = 'hsla(' + Math.floor(hue) + ', ' + Math.floor(sat) + '%, ' + Math.floor(light) + '%, ';
+
+            this.gravity = 0.015 + Math.random() * 0.02;
+        };
+
+        Particle.prototype.update = function() {
+            this.x += this.vx;
+            this.y += this.vy;
+            this.vy += this.gravity;
+            this.vx *= 0.998;
+            this.rotation += this.rotSpeed;
+            this.life -= this.decay;
+        };
+
+        Particle.prototype.draw = function(ctx) {
+            if (this.life <= 0) return;
+            var alpha = this.life;
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.rotation);
+            ctx.globalAlpha = alpha;
+
+            if (this.type === 'spark') {
+                ctx.fillStyle = this.colorPrefix + alpha + ')';
+                ctx.shadowColor = 'rgba(255, 100, 130, 0.7)';
+                ctx.shadowBlur = this.size * 2;
+                ctx.beginPath();
+                var s = this.size * 0.7;
+                ctx.moveTo(0, -s);
+                for (var i = 1; i < 5; i++) {
+                    var angle = (i * Math.PI * 4) / 5;
+                    ctx.lineTo(Math.sin(angle) * s, -Math.cos(angle) * s);
+                }
+                ctx.closePath();
+                ctx.fill();
+            } else if (this.type === 'petal') {
+                ctx.fillStyle = this.colorPrefix + alpha + ')';
+                ctx.shadowColor = 'rgba(255, 80, 120, 0.5)';
+                ctx.shadowBlur = this.size;
+                ctx.beginPath();
+                var ps = this.size;
+                ctx.ellipse(0, 0, ps, ps * 0.55, 0, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'rgba(255,255,255,0.25)';
+                ctx.beginPath();
+                ctx.ellipse(-ps * 0.2, -ps * 0.1, ps * 0.35, ps * 0.2, 0, 0, Math.PI * 2);
+                ctx.fill();
+            } else {
+                var grad = ctx.createRadialGradient(0, 0, 0, 0, 0, this.size);
+                grad.addColorStop(0, this.colorPrefix + alpha + ')');
+                grad.addColorStop(0.5, this.colorPrefix + (alpha * 0.6) + ')');
+                grad.addColorStop(1, this.colorPrefix + '0)');
+                ctx.fillStyle = grad;
+                ctx.shadowColor = 'rgba(255, 120, 150, 0.6)';
+                ctx.shadowBlur = this.size * 1.5;
+                ctx.beginPath();
+                ctx.arc(0, 0, this.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.restore();
+        };
+
+        Particle.prototype.isDead = function() {
+            return this.life <= 0;
+        };
+
+        // ---------- 在心形曲线上生成粒子 ----------
+        function spawnHeartParticles(count) {
+            if (heartPoints.length === 0) return;
+            var scale = baseScale * (1 + beatPhase * 0.08);
+            for (var i = 0; i < count; i++) {
+                var idx = Math.floor(Math.random() * heartPoints.length);
+                var p = heartPoints[idx];
+                var px = centerX + p.x * scale / 16;
+                var py = centerY + p.y * scale / 16;
+                var type = Math.random() < 0.3 ? 'spark' : (Math.random() < 0.5 ? 'petal' : 'float');
+                particles.push(new Particle(px, py, type));
+            }
+        }
+
+        // ---------- 点击生成粒子 ----------
+        function handleTap(e) {
+            e.preventDefault();
+            var touch = e.touches ? e.touches[0] : e;
+            var cx = touch.clientX;
+            var cy = touch.clientY;
+
+            for (var i = 0; i < 35; i++) {
+                var type = Math.random() < 0.25 ? 'spark' : (Math.random() < 0.45 ? 'petal' : 'float');
+                particles.push(new Particle(cx, cy, type));
+            }
+
+            beatPhase = 1;
+            autoBeat = false;
+            if (_beatTimeout) clearTimeout(_beatTimeout);
+            _beatTimeout = setTimeout(function() {
+                autoBeat = true;
+                beatPhase = 0;
+            }, 600);
+
+            hint.style.opacity = '0';
+            hint.style.transition = 'opacity 0.6s';
+        }
+
+        canvas.addEventListener('touchstart', handleTap, { passive: false });
+        canvas.addEventListener('click', handleTap);
+
+        // ---------- 绘制心跳光晕 ----------
+        function drawHeartGlow(scale) {
+            var s = baseScale * scale;
+            for (var g = 2; g >= 0; g--) {
+                var glowScale = s * (1 + g * 0.06 + beatPhase * 0.12);
+                var alpha = 0.08 + g * 0.04 + beatPhase * 0.1;
+                ctx.save();
+                ctx.translate(centerX, centerY);
+                ctx.scale(glowScale / 16, glowScale / 16);
+                ctx.beginPath();
+                for (var i = 0; i < heartPoints.length; i++) {
+                    var p = heartPoints[i];
+                    if (i === 0) ctx.moveTo(p.x, p.y);
+                    else ctx.lineTo(p.x, p.y);
+                }
+                ctx.closePath();
+                ctx.fillStyle = 'rgba(255, 50, 100, ' + alpha + ')';
+                ctx.shadowColor = 'rgba(255, 30, 80, 0.7)';
+                ctx.shadowBlur = 40 + g * 25 + beatPhase * 30;
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        // ---------- 绘制主心形 ----------
+        function drawHeart(scale) {
+            var s = baseScale * scale;
+            ctx.save();
+            ctx.translate(centerX, centerY);
+            ctx.scale(s / 16, s / 16);
+
+            ctx.beginPath();
+            for (var i = 0; i < heartPoints.length; i++) {
+                var p = heartPoints[i];
+                if (i === 0) ctx.moveTo(p.x, p.y);
+                else ctx.lineTo(p.x, p.y);
+            }
+            ctx.closePath();
+
+            var grad = ctx.createLinearGradient(-10, -15, 10, 15);
+            grad.addColorStop(0, '#ff2d55');
+            grad.addColorStop(0.35, '#ff3b6e');
+            grad.addColorStop(0.65, '#e81e4a');
+            grad.addColorStop(1, '#c41035');
+            ctx.fillStyle = grad;
+            ctx.fill();
+
+            ctx.strokeStyle = 'rgba(255, 200, 210, 0.7)';
+            ctx.lineWidth = 0.35 / (s / 16);
+            ctx.shadowColor = 'rgba(255, 100, 140, 0.8)';
+            ctx.shadowBlur = 8;
+            ctx.stroke();
+
+            ctx.shadowColor = 'transparent';
+            ctx.shadowBlur = 0;
+            var highlightGrad = ctx.createLinearGradient(-6, -12, 8, 5);
+            highlightGrad.addColorStop(0, 'rgba(255,255,255,0.28)');
+            highlightGrad.addColorStop(0.5, 'rgba(255,255,255,0.06)');
+            highlightGrad.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = highlightGrad;
+            ctx.fill();
+
+            ctx.restore();
+        }
+
+        // ---------- 背景漂浮粒子 ----------
+        var bgParticles = [];
+        function initBgParticles() {
+            bgParticles.length = 0;
+            var count = Math.floor((W * H) / 18000);
+            for (var i = 0; i < count; i++) {
+                bgParticles.push({
+                    x: Math.random() * W,
+                    y: Math.random() * H,
+                    size: 0.6 + Math.random() * 1.6,
+                    speed: 0.15 + Math.random() * 0.5,
+                    opacity: 0.15 + Math.random() * 0.35,
+                    twinkle: Math.random() * Math.PI * 2,
+                    twinkleSpeed: 0.01 + Math.random() * 0.03
+                });
+            }
+        }
+
+        function drawBgParticles() {
+            for (var i = 0; i < bgParticles.length; i++) {
+                var p = bgParticles[i];
+                p.y -= p.speed;
+                p.twinkle += p.twinkleSpeed;
+                if (p.y < -10) {
+                    p.y = H + 10;
+                    p.x = Math.random() * W;
+                }
+                var alpha = p.opacity * (0.6 + 0.4 * Math.sin(p.twinkle));
+                ctx.fillStyle = 'rgba(255, 180, 200, ' + alpha + ')';
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        // ---------- 主循环 ----------
+        function animate() {
+            ctx.clearRect(0, 0, W, H);
+
+            if (autoBeat) {
+                var beatCycle = time * 1.8;
+                var rawBeat = Math.sin(beatCycle);
+                var pulse = Math.max(0, Math.pow(Math.max(0, Math.sin(beatCycle)), 3) * 0.9);
+                var spike = Math.sin(beatCycle * 2) > 0.85 ? 0.35 : 0;
+                beatPhase = Math.max(0, pulse + spike);
+            } else {
+                beatPhase *= 0.92;
+                if (beatPhase < 0.01) {
+                    beatPhase = 0;
+                    autoBeat = true;
+                }
+            }
+
+            var currentScale = 1 + beatPhase * 0.07;
+
+            drawBgParticles();
+            drawHeartGlow(currentScale);
+            drawHeart(currentScale);
+
+            for (var i = particles.length - 1; i >= 0; i--) {
+                particles[i].update();
+                particles[i].draw(ctx);
+                if (particles[i].isDead()) {
+                    particles.splice(i, 1);
+                }
+            }
+
+            if (beatPhase > 0.35 && Math.random() < 0.5) {
+                spawnHeartParticles(2);
+            }
+
+            time += 0.016;
+            requestAnimationFrame(animate);
+        }
+
+        // ---------- 初始化 ----------
+        function init() {
+            resize();
+            sampleHeartPoints(280);
+            initBgParticles();
+            spawnHeartParticles(60);
+        }
+
+        window.addEventListener('resize', function() {
+            resize();
+            sampleHeartPoints(280);
+            initBgParticles();
+        });
+
+        init();
+        animate();
+
+        console.log('LOVE');
+    })();
+    </script>
+</body>
+</html>
